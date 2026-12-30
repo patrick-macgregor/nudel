@@ -17,7 +17,7 @@
 # You should have received a copy of the GNU General Public License
 # along with nudel.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Types for parsed ENSDF comments and footnotes"""
+"""Types for parsed ENSDF/XUNDL comments and footnotes"""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class CommentSymbol:
 
 @dataclass(frozen=True, slots=True)
 class Comment:
-    """A single logical ENSDF comment, including continuation lines.
+    """A single logical ENSDF/XUNDL comment, including continuation lines.
 
     ``symbols`` is best-effort; when the LHS cannot be parsed into symbols and
     is not a known general-comment key, the raw LHS is retained in ``lhs``.

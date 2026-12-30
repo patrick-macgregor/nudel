@@ -17,19 +17,21 @@
 # You should have received a copy of the GNU General Public License
 # along with nudel.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Python interface for ENSDF nuclear data"""
+"""Python interface for ENSDF/XUNDL nuclear data"""
 
 __version__ = "0.0.1"
 
 from .comments import Comment as Comment
 from .comments import CommentSymbol as CommentSymbol
-from .core import Nuclide as Nuclide
+from .core import ENSDFNuclide as ENSDFNuclide
 from .core import get_active_ensdf as get_active_ensdf
+from .core import get_active_xundl as get_active_xundl
 
 __all__ = [
-    "Nuclide",
+    "ENSDFNuclide",
     "Comment",
     "CommentSymbol",
     "get_active_ensdf",
+    "get_active_xundl",
     "__version__",
 ]

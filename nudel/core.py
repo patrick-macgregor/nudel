@@ -17,7 +17,7 @@
 # You should have received a copy of the GNU General Public License
 # along with nudel.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Python interface for ENSDF nuclear data"""
+"""Python interface for ENSDF/XUNDL nuclear data"""
 
 from __future__ import annotations
 
@@ -36,6 +36,8 @@ from .provider import (
     DatasetKey,
     ENSDFFileProvider,
     ENSDFProvider,
+    XUNDLFileProvider,
+    XUNDLProvider,
     NuclideKey,
     NuclideTuple,
 )
@@ -311,7 +313,7 @@ class ENSDF:
         dataset = self.datasets[(nuclide, name)]
         if dataset is None:
             res = self.provider.get_dataset(nuclide, name)
-            dataset = Dataset(res)
+            dataset = Dataset(res, self)
             self.datasets[(nuclide, name)] = dataset
         return dataset
 
@@ -327,7 +329,7 @@ class ENSDF:
         name = self.provider.adopted_levels[nuclide]
         dataset = self.datasets[(nuclide, name)]
         if dataset is None:
-            dataset = Dataset(self.provider.get_adopted_levels(nuclide))
+            dataset = Dataset(self.provider.get_adopted_levels(nuclide), self)
             self.datasets[(nuclide, name)] = dataset
         return dataset
 
@@ -372,10 +374,10 @@ class ENSDF:
 
 
 class Dataset:
-    def __init__(self, dataset_plain: str) -> None:
+    def __init__(self, dataset_plain: str, database: ENSDF | XUNDL) -> None:
         # Jπ lookup: (spin value, parity) -> levels that declare it
         self.jpi_index: dict[tuple[float | None, str | None], list[LevelRecord]] = {}
-        self.ensdf: ENSDF = get_active_ensdf()
+        self.database: ENSDF | XUNDL = database
         self.header, *self.raw = dataset_plain.split("\n")
         self.nucid = self.header[0:5].strip()
         self.mass, self.protons = az_from_nucid(self.nucid)
@@ -1241,7 +1243,7 @@ def get_record_type(record: list[str]) -> Callable[..., BaseRecord]:
         ) from None
 
 
-class Nuclide:
+class ENSDFNuclide:
     def __init__(
         self,
         mass: int,
@@ -1471,3 +1473,83 @@ def get_active_ensdf(version: str = "latest") -> ENSDF:
     if ENSDF.active_ensdf is None:
         ENSDF.active_ensdf = ENSDF(version=version)
     return ENSDF.active_ensdf
+
+
+
+class XUNDL:
+    active_xundl: ClassVar[XUNDL | None] = None
+
+    def __init__(
+        self,
+        provider: XUNDLProvider | None = None,
+        *,
+        version: str = "latest",
+    ):
+        """Create XUNDL instance
+
+        Args:
+            provider: provider for XUNDL database
+            version: XUNDL version (``"latest"`` or ``YYMMDD``). Ignored
+                when ``provider`` is given.
+        """
+        self.provider = provider or XUNDLFileProvider(version=version)
+        self.datasets: dict[DatasetKey, Dataset | None] = dict.fromkeys(
+            self.provider.index
+        )
+        self._old_active: XUNDL | None = None
+
+    def get_dataset(self, nuclide: NuclideKey, name: str) -> Dataset:
+        """Returns specified dataset.
+
+        Args:
+            nuclide: Nuclide given in (nucleons, protons) format.
+                Use protons=None for generic mass-specific dataset.
+            name: Name of the XUNDL dataset
+
+        Returns:
+            Dataset that was requested.
+        """
+        if (nuclide, name) not in self.datasets:
+            raise KeyError("Dataset not found")
+        dataset = self.datasets[(nuclide, name)]
+        if dataset is None:
+            res = self.provider.get_dataset(nuclide, name)
+            dataset = Dataset(res, self)
+            self.datasets[(nuclide, name)] = dataset
+        return dataset
+
+    def get_datasets_by_nuclide(self, nuclide: NuclideKey) -> list[str]:
+        """Get names of all datasets of a nuclide
+
+        Args:
+            nuclide: Nuclide given in (nucleons, protons) format.
+                Use protons=None for generic mass-specific dataset.
+
+        Returns:
+            List of dataset identifier names for given nuclide
+        """
+        res = []
+        for dnuclide, name in self.datasets:
+            if dnuclide == nuclide:
+                res.append(name)
+        return res
+
+    def __enter__(self) -> XUNDL:
+        self._old_active = XUNDL.active_xundl
+        XUNDL.active_xundl = self
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        XUNDL.active_xundl = self._old_active
+        self._old_active = None
+
+
+def get_active_xundl(version: str = "latest") -> XUNDL:
+    if XUNDL.active_xundl is None:
+        XUNDL.active_xundl = XUNDL(version=version)
+    return XUNDL.active_xundl

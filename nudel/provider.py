@@ -17,7 +17,7 @@
 # You should have received a copy of the GNU General Public License
 # along with nudel.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Wrapper for ENSDF providers"""
+"""Wrapper for ENSDF/XUNDL providers"""
 
 from __future__ import annotations
 
@@ -227,3 +227,161 @@ class ENSDFInMemoryProvider(ENSDFProvider):
     @override
     def get_adopted_levels(self, nucleus: NuclideTuple) -> str:
         return self.get_dataset(nucleus, self.adopted_levels[nucleus])
+
+
+class XUNDLIndexError(RuntimeError):
+    """Raised when a cached index entry points to an invalid record."""
+
+class XUNDLProvider(ABC):
+    index: dict[DatasetKey, int]
+
+    @abstractmethod
+    def get_dataset(self, nucleus: NuclideKey, name: str) -> str:
+        """
+        returns a raw XUNDL dataset
+        """
+        raise NotImplementedError
+
+class XUNDLFileProvider(XUNDLProvider):
+    def __init__(
+        self,
+        path: str | Path | None = None,
+        version: str = "latest",
+    ) -> None:
+        """Create a XUNDL provider backed by on-disk ``xundl.???`` files.
+
+        Resolution order (first match wins):
+
+        1. ``path`` argument — used directly, no fetch, no versioning.
+        2. ``XUNDL_PATH`` environment variable — used directly, no fetch.
+        3. Otherwise — :func:`nudel.fetch.fetch` is called to download (if
+           needed) and locate the requested XUNDL ``version``.
+
+        Args:
+            path: Directory holding ``xundl.???`` files. Bypasses fetch and
+                versioning when provided.
+            version: XUNDL version (``"latest"`` or ``YYMMDD``). Ignored
+                when ``path`` is given or ``ENSDF_PATH`` is set.
+        """
+        from . import fetch as _fetch
+
+        if path is not None:
+            self.folder = Path(path)
+            self.version: str | None = None
+        elif (env_path := os.getenv("XUNDL_PATH")) is not None:
+            self.folder = Path(env_path)
+            self.version = None
+        else:
+            #FIXME: not yet implemented for XUNDL
+            self.folder = Path(_fetch.fetch(version))
+            self.version = _fetch.current_version() or "unknown"
+
+        self.cachedir = platformdirs.user_cache_path("nudel")
+        self.index: dict[DatasetKey, int] = {}
+        self.gen_index()
+
+    def _index_key(self) -> str:
+        """Return the cache filename component identifying this data set."""
+        if self.version is not None:
+            return self.version
+        return "path_" + hashlib.md5(str(self.folder).encode()).hexdigest()[:12]
+
+    def _index_file(self) -> Path:
+        return self.cachedir / "index" / f"{self._index_key()}.json"
+
+    @staticmethod
+    def _serialize_index(
+        index: dict[DatasetKey, int],
+        version: str | None,
+    ) -> str:
+        obj: _IndexFile = {
+            "version": version,
+            "entries": [
+                {"nucleus": list(nucleus), "name": name, "offset": offset}
+                for (nucleus, name), offset in index.items()
+            ],
+        }
+        return json.dumps(obj)
+
+    @staticmethod
+    def _deserialize_index(
+        text: str,
+    ) -> dict[DatasetKey, int]:
+        data: _IndexFile = json.loads(text)
+        index: dict[DatasetKey, int] = {}
+        for entry in data.get("entries", []):
+            mass, Z = entry["nucleus"]
+            assert mass is not None
+            index[((mass, Z), entry["name"])] = entry["offset"]
+        return index
+
+    def gen_index(self) -> None:
+        """Build (or load) the index of XUNDL datasets and byte offsets."""
+        index_file = self._index_file()
+        if index_file.is_file():
+            self.index = self._deserialize_index(index_file.read_text())
+            return
+
+        xundl_files = list(self.folder.glob("xundl.???"))
+        if not xundl_files:
+            raise FileNotFoundError(
+                f"No XUNDL files (xundl.???) found in {self.folder}"
+            )
+
+        for f_path in xundl_files:
+            with open(f_path, encoding="latin-1") as f:
+                linestart = f.tell()
+                line = f.readline()
+                while line:
+                    if line != "\n" and line[2] != " " and line[5:9] == "    ":
+                        nucleus = az_from_nucid(line[0:5])
+                        self.index[(nucleus, line[9:39].strip())] = linestart
+                    linestart = f.tell()
+                    line = f.readline()
+
+        index_file.parent.mkdir(parents=True, exist_ok=True)
+        index_file.write_text(self._serialize_index(self.index, self.version))
+
+    @override
+    def get_dataset(self, nucleus: NuclideKey, name: str) -> str:
+        """Return the raw XUNDL dataset for ``(nucleus, name)``.
+
+        Raises:
+            KeyError: ``(nucleus, name)`` not in the index.
+            XUNDLIndexError: Cached offset does not point at an ID record.
+        """
+        mass, _ = nucleus
+        offset = self.index[nucleus, name]
+        res = ""
+        with open(self.folder / f"xundl.{mass:03d}", encoding="latin-1") as f:
+            f.seek(offset)
+            first = f.readline()
+            if len(first) < 9 or first[5:9] != "    ":
+                raise XUNDLIndexError(
+                    f"Index for ({nucleus}, {name!r}) points to invalid record "
+                    f"at byte {offset} in xundl.{mass:03d}"
+                )
+            res += first
+            for line in f:
+                if line.strip() == "":
+                    return res
+                res += line
+        return res
+
+class XUNDLInMemoryProvider(XUNDLProvider):
+    """Provider backed by an in-memory dict — for tests only.
+
+    Maps ``((mass, Z), name) -> raw_dataset_text`` and is drop-in compatible
+    with :class:`nudel.core.XUNDL`, exposing ``.index`` and
+    ``.adopted_levels`` like :class:`XUNDLFileProvider`. Lets unit tests run
+    without any real XUNDL data on disk.
+    """
+
+    def __init__(self, data: dict[DatasetKey, str]) -> None:
+        self.data = data
+        self.index = {key: 0 for key in data}
+
+    @override
+    def get_dataset(self, nucleus: NuclideKey, name: str) -> str:
+        return self.data[nucleus, name]
+
